@@ -24,7 +24,8 @@ import {
 } from "../src/index.ts";
 import type { PoolLike, QueryResultLike } from "../src/pool.ts";
 import { defaultMigrationsDir } from "../src/migrate.ts";
-import { readdir } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
 
 test("tenant CRUD + findBySlug", async () => {
   const repo = new InMemoryTenantRepository();
@@ -339,6 +340,26 @@ test("migrations directory resolves and contains ordered sql files", async () =>
   assert.ok(files.includes("001_initial_schema.sql"));
   assert.ok(files.includes("002_auth.sql"));
   assert.deepEqual([...files], files.slice().sort());
+});
+
+test("migration 032 makes the execution_id child FKs ON DELETE SET NULL", async () => {
+  // Regression guard for the retention-sweep dead-letter: `usage_records` and
+  // `evaluations` reference executions(execution_id). Without ON DELETE SET
+  // NULL the sweep's DELETE on `executions` is refused by the FK
+  // (usage_records_execution_id_fkey) and the job retries → dead-letters.
+  // CI runs with no Postgres, so this asserts the migration DDL rather than
+  // live FK behavior (which is verified against a real Postgres out of band).
+  const sql = await readFile(
+    join(defaultMigrationsDir(), "032_execution_delete_set_null.sql"),
+    "utf8"
+  );
+  for (const table of ["usage_records", "evaluations"]) {
+    const re = new RegExp(
+      `ADD CONSTRAINT ${table}_execution_id_fkey\\s+FOREIGN KEY \\(execution_id\\)` +
+        `\\s+REFERENCES executions\\(execution_id\\) ON DELETE SET NULL`
+    );
+    assert.match(sql, re, `${table}.execution_id FK must be ON DELETE SET NULL`);
+  }
 });
 
 /**
